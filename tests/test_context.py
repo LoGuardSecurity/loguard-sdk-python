@@ -53,14 +53,14 @@ def test_flask_sends_ctx(monkeypatch):
 
 
 def test_fastapi_sends_ctx_from_cookie(monkeypatch):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+    # Starlette is what FastAPI runs on and what the "fastapi" extra installs
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
     from loguard.integrations.fastapi import LoGuardMiddleware
     got = _capture(monkeypatch)
-    app = FastAPI()
-    @app.get("/y")
-    def y():
-        return {"ok": 1}
+    app = Starlette(routes=[Route("/y", lambda request: JSONResponse({"ok": 1}))])
     app.add_middleware(LoGuardMiddleware, track_all=True)
     TestClient(app).get("/y", cookies={"PHPSESSID": "abc123secret"})
     ctx = got[-1]["meta"].get("ctx", "")
