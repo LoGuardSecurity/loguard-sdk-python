@@ -7,6 +7,7 @@ from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 from time import monotonic
 
 from .._body_stream import ObservedBodyStream
+from .._context import DEFAULT_SESSION_COOKIES, context_meta, session_from_cookies
 from .._capture import (
     CapturePolicy,
     DEFAULT_STATUSES,
@@ -249,6 +250,14 @@ class LoGuardMiddleware:
                 user_id = _user_id(request)
             except Exception:
                 user_id = None
+            try:
+                sess = getattr(request, "session", None)
+                sid = getattr(sess, "session_key", None) if sess is not None else None
+                if not sid:
+                    sid = session_from_cookies(lambda n: request.COOKIES.get(n), DEFAULT_SESSION_COOKIES)
+                meta.update(context_meta(sid, user_id))
+            except Exception:
+                pass
             _monitor.event_fire_and_forget(
                 type="login_failed" if status == 401 else "http_request",
                 ip=_resolve_client_ip(request, self._trusted_proxy_nets),

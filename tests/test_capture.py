@@ -240,7 +240,7 @@ async def test_partial_body_is_not_parsed():
 def test_background_worker_batches_without_network():
     from loguard.monitor import _Monitor
     monitor = _Monitor()
-    event = object()
+    event = monitor._build_event(type='http_request', ip='192.0.2.1', path='/', status_code=200)
     monitor._faf_q.put(event)
     monitor._faf_submitted = 1
     monitor._send_events_sync = Mock(side_effect=lambda batch: monitor._faf_stop.set())

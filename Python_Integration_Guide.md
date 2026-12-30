@@ -1,6 +1,6 @@
 # Python SDK integration
 
-Status: documentation draft for the 2.2.0 candidate. Do not publish the installation commands as generally available until the package has been uploaded to PyPI and tested in a clean client environment. Published 2.1.0 is an older artifact.
+Status: documentation draft for the 2.3.0 candidate. Do not publish the installation commands as generally available until the package has been uploaded to PyPI and tested in a clean client environment. Published 2.1.0 is an older artifact.
 
 ## Requirements
 
@@ -9,16 +9,18 @@ Status: documentation draft for the 2.2.0 candidate. Do not publish the installa
 - Outbound HTTPS access to the ingest endpoint configured for that project.
 - Initialize once per application worker, after forking. An initialized monitor inherited by a forked child does not automatically start delivery there.
 
-Built-in integrations in this candidate: FastAPI/Starlette and Django. Flask does not have a built-in integration in this source tree. Flask applications can call the explicit event API, but this alone does not enable automatic HTTP request capture.
+Built-in integrations in this candidate: FastAPI/Starlette, Django and Flask.
 
 ## Installation after publication
 
 ```bash
-python -m pip install 'loguard==2.2.0'
+python -m pip install 'loguard==2.3.0'
 # For the Starlette middleware:
-python -m pip install 'loguard[fastapi]==2.2.0'
+python -m pip install 'loguard[fastapi]==2.3.0'
 # For Django:
-python -m pip install 'loguard[django]==2.2.0'
+python -m pip install 'loguard[django]==2.3.0'
+# For Flask:
+python -m pip install 'loguard[flask]==2.3.0'
 python -m pip check
 python -c 'import sys, importlib.metadata as m; print(sys.version); print(m.version("loguard"))'
 ```
@@ -27,7 +29,7 @@ The `fastapi` extra installs Starlette; install FastAPI separately if your appli
 
 ## Credentials and configuration
 
-Configure the hosting service's secret/environment mechanism with `LOGUARD_API_KEY`, `LOGUARD_BASE_URL` and `LOGUARD_ENV`. The base URL is the HTTPS origin only, without `/v1/ingest`; the SDK appends that path. Obtain the supported endpoint from your LoGuard project configuration. This candidate defaults to `https://loguard.org`; availability of a different API origin must be checked independently.
+Configure the hosting service's secret/environment mechanism with `LOGUARD_API_KEY`, `LOGUARD_BASE_URL` and `LOGUARD_ENV`. The base URL is the HTTPS origin only, without `/v1/ingest`; the SDK appends that path. Obtain the supported endpoint from your LoGuard project configuration. This candidate defaults to `https://api.loguard.org`; availability of a different API origin must be checked independently.
 
 Do not put the API key in source code, browser JavaScript, screenshots or support output. Keep TLS verification enabled.
 
@@ -102,11 +104,29 @@ Merge the lifespan logic with the application's existing startup/shutdown hooks.
 
 Trust only actual immediate proxy addresses/CIDRs in `trusted_proxies`; determine them from the deployed topology. Forwarded headers from other peers are ignored. Validate visitor IP reporting through the real proxy chain before enabling response policies.
 
+## Flask
+
+```python
+from loguard import monitor
+from loguard.integrations.flask import LoGuard
+
+def create_app():
+    app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)   # if behind exactly one proxy
+    monitor.init(api_key=os.environ["LOGUARD_API_KEY"], base_url=os.environ["LOGUARD_BASE_URL"],
+                 service="my-flask-app")
+    LoGuard(app, get_user_id=lambda: getattr(g, "user_id", None))
+    atexit.register(monitor.shutdown, 5)
+    return app
+```
+
+Options match the FastAPI middleware: `track_statuses`, `track_all`, `track_headers`, `trusted_proxies`, `security_capture`, `max_body_bytes`, `max_json_depth`, plus `get_user_id` (called inside the request context after the view). The extension wraps `app.wsgi_app`; add it after `ProxyFix` so the visitor IP is already resolved, or pass `trusted_proxies` instead of using ProxyFix. With gunicorn `--preload`, call `monitor.init` in a `post_fork` hook rather than at import.
+
 ## Explicit events for other Python applications
 
 Initialize the monitor in the worker startup hook, then call `monitor.event_fire_and_forget(...)` for non-blocking reporting, or `monitor.event(...)` when the caller explicitly needs the ingest response. Stop admission and call `monitor.shutdown(timeout=5)` in the worker shutdown hook. Do not initialize or shut down per request. Do not copy whole Flask request headers, bodies or session objects into `meta`: automatic field filtering applies to the capture integration, not to arbitrary custom metadata.
 
-A dedicated, tested Flask request integration and exact Gunicorn/systemd lifecycle configuration remain required for a complete automatic Flask onboarding guide. Django has a built-in integration, but the project-specific settings and worker lifecycle should be validated before publishing a Django deployment recipe.
+Django has a built-in integration, but the project-specific settings and worker lifecycle should be validated before publishing a Django deployment recipe.
 
 ## Delivery behavior
 
@@ -115,7 +135,7 @@ A dedicated, tested Flask request integration and exact Gunicorn/systemd lifecyc
 - No durable disk spool or restart recovery is provided.
 - `flush(timeout=5)` waits for attempts on previously accepted events. A true return does not mean the server accepted them.
 - `shutdown(timeout=5)` stops new background admission and bounds the wait. It does not cancel an in-flight network request.
-- Inspect `monitor.delivery_stats` for pending, dropped and failed batch counters. These counters do not provide end-to-end detector confirmation.
+- Inspect `monitor.delivery_stats` for pending, dropped and failed batch counters. `server_dropped` / `server_dropped_by_reason` count events the server received but did not store (`feature_unavailable`, `ai_unavailable`, `ts_window`, or `unspecified` from older servers); the SDK also logs one WARNING per reason every 10 minutes on the `loguard` logger. These counters do not provide end-to-end detector confirmation.
 - Network retries can duplicate events; exactly-once processing is not promised.
 - SDK telemetry capture does not itself install a firewall or guarantee that attacks are blocked.
 
@@ -135,6 +155,7 @@ A dedicated, tested Flask request integration and exact Gunicorn/systemd lifecyc
 - Installation rejected: inspect the Python executable used by the service, not only the shell Python; Python below 3.10 is unsupported by this candidate.
 - 401/403: check project credentials and endpoint. Do not paste keys into support messages.
 - 404 or HTML response: inspect endpoint routing and proxy/Cloudflare policy.
+- Requests sent, nothing in the console: check the `loguard` WARNING log and `delivery_stats['server_dropped_by_reason']` first.
 - Accepted event, no finding: a benign event need not trigger detection; check detector policy, plan and processing lag.
 - Missing body: the application may not have read it, or size/content-type/depth limits may apply.
 - Incorrect IP: validate the immediate proxy and forwarded-header trust chain.

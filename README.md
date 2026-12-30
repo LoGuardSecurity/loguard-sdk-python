@@ -30,7 +30,7 @@ from loguard import monitor
 
 monitor.init(
     api_key=os.environ["LOGUARD_API_KEY"],
-    base_url=os.environ.get("LOGUARD_BASE_URL", "https://loguard.org"),
+    base_url=os.environ.get("LOGUARD_BASE_URL", "https://api.loguard.org"),
     env=os.environ.get("LOGUARD_ENV", "production"),
 )
 ```
@@ -140,7 +140,7 @@ app = FastAPI()
 
 monitor.init(
     api_key=os.environ["LOGUARD_API_KEY"],
-    base_url=os.environ.get("LOGUARD_BASE_URL", "https://loguard.org"),
+    base_url=os.environ.get("LOGUARD_BASE_URL", "https://api.loguard.org"),
 )
 
 app.add_middleware(
@@ -190,7 +190,7 @@ class MyAppConfig(AppConfig):
             api_key=os.environ["LOGUARD_API_KEY"],
             base_url=os.environ.get(
                 "LOGUARD_BASE_URL",
-                "https://loguard.org",
+                "https://api.loguard.org",
             ),
             env=os.environ.get("LOGUARD_ENV", "production"),
         )
@@ -263,7 +263,7 @@ except LoGuardAuthError:
 | Variable           | Default               | Description          |
 | ------------------ | --------------------- | -------------------- |
 | `LOGUARD_API_KEY`  | —                     | Project API key      |
-| `LOGUARD_BASE_URL` | `https://loguard.org` | LoGuard API base URL |
+| `LOGUARD_BASE_URL` | `https://api.loguard.org` | LoGuard API base URL |
 | `LOGUARD_ENV`      | `production`          | Environment name     |
 
 ## Links

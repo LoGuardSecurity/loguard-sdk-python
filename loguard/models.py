@@ -81,6 +81,9 @@ class IngestResult:
     alerts: List[AlertOut]
     plan: str
     usage: Dict[str, Any]
+    # Server-side drop reasons (opaque codes): feature_unavailable, ai_unavailable, ts_window,
+    # unspecified (older servers report only a total).
+    dropped_by_reason: Dict[str, int] = field(default_factory=dict)
 
     @property
     def usage_info(self) -> UsageInfo:

@@ -82,7 +82,29 @@ def parse_ingest_response(data: Any) -> IngestResult:
         alerts=alerts,
         plan=str(d.get("plan", "")),
         usage=dict(d.get("usage", {}) or {}),
+        dropped_by_reason=_drop_reasons(d),
     )
+
+
+def _drop_reasons(d: dict) -> dict:
+    out: dict = {}
+    raw = d.get("dropped_by_reason")
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                out[str(k)[:32]] = n
+    try:
+        total = int(d.get("dropped", 0))
+    except (TypeError, ValueError):
+        total = 0
+    rest = total - sum(out.values())
+    if rest > 0:
+        out["unspecified"] = rest
+    return out
 
 
 # Signed transport

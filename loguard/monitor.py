@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import _transport as _t
+from ._signing import build_body as _build_body
 from ._version import __version__
 from .exceptions import (
     LoGuardAuthError,
@@ -28,11 +29,19 @@ log = logging.getLogger("loguard")
 
 _DEFAULT_TIMEOUT = 10.0
 _DEFAULT_RETRIES = 3
-_DEFAULT_BASE_URL = "https://loguard.org"
+_DEFAULT_BASE_URL = "https://api.loguard.org"
 
 _FAF_FLUSH_INTERVAL = 0.25
 _FAF_MAX_BATCH = 50
 _FAF_QUEUE_MAX = 2000
+_FAF_MAX_BATCH_BYTES = 512 * 1024  # well below the 1 MiB request limit of the ingest API
+_DROP_WARN_INTERVAL = 600.0
+_DROP_REASON_HELP = {
+    "feature_unavailable": "event type is not included in this project's plan",
+    "ai_unavailable": "AI telemetry is not enabled for this project",
+    "ts_window": "event timestamp outside the accepted window (check the system clock)",
+    "unspecified": "the server reported dropped events without a reason",
+}
 
 
 class _Monitor:
@@ -74,6 +83,9 @@ class _Monitor:
         self._faf_completed = 0
         self._faf_dropped = 0
         self._faf_failed_batches = 0
+        self._server_dropped = 0
+        self._server_dropped_by_reason: dict[str, int] = {}
+        self._drop_warned_at: dict[str, float] = {}
 
     def init(
         self,
@@ -481,8 +493,50 @@ class _Monitor:
                 "queued": self._faf_q.qsize(),
                 "dropped": self._faf_dropped,
                 "failed_batches": self._faf_failed_batches,
+                "server_dropped": self._server_dropped,
+                "server_dropped_by_reason": dict(self._server_dropped_by_reason),
                 "forked": False,
             }
+
+    def _note_server_drops(self, result) -> None:
+        """Count events the server accepted over HTTP but did not store, and say why.
+
+        Logged at WARNING once per reason per _DROP_WARN_INTERVAL -- without this, an
+        integration whose events are all dropped looks exactly like a quiet site."""
+        reasons = getattr(result, "dropped_by_reason", None) or {}
+        if not reasons:
+            return
+        now = time.monotonic()
+        with self._faf_condition:
+            for reason, n in reasons.items():
+                self._server_dropped += n
+                self._server_dropped_by_reason[reason] = self._server_dropped_by_reason.get(reason, 0) + n
+            due = [r for r in reasons if now - self._drop_warned_at.get(r, -1e18) >= _DROP_WARN_INTERVAL]
+            for r in due:
+                self._drop_warned_at[r] = now
+        for r in due:
+            log.warning("LoGuard: server did not store %d event(s): %s -- %s", reasons[r], r,
+                        _DROP_REASON_HELP.get(r, "see delivery_stats['server_dropped_by_reason']"))
+
+    @staticmethod
+    def _sized_batches(events: List[Event]) -> tuple[List[List[Event]], int]:
+        """Split a batch by request size. An event that cannot be encoded is dropped
+        alone, so one event never costs its neighbours their delivery."""
+        parts: List[List[Event]] = []
+        size = _FAF_MAX_BATCH_BYTES + 1
+        unencodable = 0
+        for ev in events:
+            try:
+                n = len(_build_body(asdict(ev)))
+            except Exception:
+                unencodable += 1
+                continue
+            if size + n > _FAF_MAX_BATCH_BYTES:
+                parts.append([])
+                size = 0
+            parts[-1].append(ev)
+            size += n
+        return parts, unencodable
 
     def _faf_worker(self) -> None:
         while True:
@@ -508,19 +562,24 @@ class _Monitor:
                     pending.append(self._faf_q.get(timeout=min(0.05, remaining)))
                 except queue.Empty:
                     continue
-            failed = False
+            failed = 0
             try:
-                self._send_events_sync(pending)
+                parts, failed = self._sized_batches(pending)
+                for part in parts:
+                    try:
+                        self._note_server_drops(self._send_events_sync(part))
+                    except Exception:
+                        # Transport/configuration failures must not kill the worker or
+                        # leave flush callers waiting forever. Do not log payloads/errors.
+                        failed += 1
             except Exception:
-                # Transport/configuration failures must not kill the worker or
-                # leave flush callers waiting forever. Do not log payloads/errors.
-                failed = True
+                failed += 1
             finally:
                 for _ in pending:
                     self._faf_q.task_done()
                 with self._faf_condition:
                     self._faf_completed += len(pending)
-                    self._faf_failed_batches += int(failed)
+                    self._faf_failed_batches += failed
                     if self._faf_completed == self._faf_submitted:
                         self._faf_flush_requested.clear()
                     self._faf_condition.notify_all()

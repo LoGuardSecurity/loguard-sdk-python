@@ -12,6 +12,7 @@ from .._capture import (
 )
 from .._ip_utils import _get_real_ip
 from ..monitor import monitor as _monitor
+from .._context import DEFAULT_SESSION_COOKIES, context_meta, session_from_cookies
 
 log = logging.getLogger("loguard.fastapi")
 # Retained for integrations importing the previous private constant.
@@ -28,10 +29,13 @@ class LoGuardMiddleware:
 
     def __init__(self, app, *, track_statuses=None, get_user_id=None,
                  track_headers=None, trusted_proxies=None, track_all=False,
-                 security_capture=False, max_body_bytes=32768, max_json_depth=8):
+                 security_capture=False, max_body_bytes=32768, max_json_depth=8,
+                 get_session_id=None, session_cookies=None):
         self.app = app
         self._track_statuses = DEFAULT_STATUSES if track_statuses is None else frozenset(track_statuses)
         self._get_user_id = get_user_id
+        self._get_session_id = get_session_id
+        self._session_cookies = tuple(session_cookies) if session_cookies else DEFAULT_SESSION_COOKIES
         self._track_headers = tuple(dict.fromkeys(
             h.strip().lower() for h in (track_headers or ())
             if h.strip().lower() not in FORBIDDEN_HEADERS
@@ -117,6 +121,13 @@ class LoGuardMiddleware:
                             user_id = self._get_user_id(request)
                         except Exception:
                             pass
+                    try:
+                        sid = self._get_session_id(request) if self._get_session_id else None
+                        if not sid:
+                            sid = session_from_cookies(lambda n: request.cookies.get(n), self._session_cookies)
+                        meta.update(context_meta(sid, user_id))
+                    except Exception:
+                        pass
                     # Preserve legacy event names outside the new capture mode.
                     event_type = "login_failed" if effective_status == 401 else (
                         "http_request" if self._security_capture else "http_error"
